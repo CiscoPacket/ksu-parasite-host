@@ -1,0 +1,16 @@
+out/
+.stage/
+module/ko/*.ko
+module/bin/
+module/zygisk/
+ko/*.o
+ko/*.ko
+ko/*.mod
+ko/*.mod.c
+ko/*.mod.o
+ko/.*.cmd
+ko/Module.symvers
+ko/modules.order
+ko/.tmp_versions/
+*.zip
+__pycache__/

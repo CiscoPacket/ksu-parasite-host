@@ -1,0 +1,107 @@
+name: Build ksu-parasite-host Module
+
+on:
+  workflow_dispatch:
+    inputs:
+      bundle_ko:
+        description: "Build and bundle 5.10-6.18 arm64 bakasu_parasite.ko files"
+        required: false
+        default: true
+        type: boolean
+      ddk_release:
+        description: "DDK container release tag"
+        required: false
+        default: "20261202"
+        type: string
+  push:
+    branches: ["main"]
+
+jobs:
+  build-ko:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.bundle_ko }}
+    name: Build bakasu_parasite.ko for ${{ matrix.kmi }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        kmi:
+          - android12-5.10
+          - android13-5.10
+          - android13-5.15
+          - android14-5.15
+          - android14-6.1
+          - android15-6.6
+          - android16-6.12
+          - android17-6.18-kg5
+          - android17-6.18-kg6
+    container:
+      image: ghcr.io/ylarod/ddk-min:${{ matrix.kmi }}-${{ inputs.ddk_release || '20261202' }}
+      options: --privileged
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Add safe directory
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Build bakasu_parasite.ko
+        run: |
+          cd ko
+          CC=clang make
+          llvm-strip -d bakasu_parasite.ko
+          mkdir -p "$GITHUB_WORKSPACE/out/ko"
+          cp bakasu_parasite.ko "$GITHUB_WORKSPACE/out/ko/${{ matrix.kmi }}_arm64_bakasu_parasite.ko"
+          ls -lh "$GITHUB_WORKSPACE/out/ko/${{ matrix.kmi }}_arm64_bakasu_parasite.ko"
+
+      - name: Upload companion ko artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ko-${{ matrix.kmi }}-arm64
+          path: out/ko/${{ matrix.kmi }}_arm64_bakasu_parasite.ko
+          if-no-files-found: error
+
+  build:
+    needs: [build-ko]
+    if: ${{ always() && (needs.build-ko.result == 'success' || needs.build-ko.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: zulu
+          java-version: "17"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Verify WebUI JS syntax
+        run: node --check module/webroot/app.js
+
+      - name: Download 5.10-6.18 companion .ko files
+        if: ${{ needs.build-ko.result == 'success' }}
+        uses: actions/download-artifact@v8
+        with:
+          pattern: ko-*-arm64
+          path: module/ko
+          merge-multiple: true
+
+      - name: List bundled .ko files
+        run: ls -la module/ko || echo "No .ko files bundled"
+
+      - name: Setup Android SDK & NDK
+        run: |
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$SDK/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$SDK/ndk/27.2.12479018" >> "$GITHUB_ENV"
+
+      - name: Build module zip
+        run: bash build.sh
+
+      - name: Upload bakasu-parasite artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: bakasu-parasite
+          path: out/bakasu-parasite-v1.2.zip
