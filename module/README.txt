@@ -1,12 +1,15 @@
 KernelSU Parasite v1.2
 ====================
+Author: Gemini Helium
 
 特点：
   - 零修改 KernelSU 内核 / kernelsu.ko / boot.img。
   - 采用 fgetpriority 同款伴生 `.ko` 热加载方式：
       ko/<kmi>_arm64_kernelsu_parasite.ko -> 安装时按 uname -r 选定为 ko/kernelsu_parasite.ko
       service.sh 从 /proc/kallsyms 读取 kallsyms_lookup_name 地址并 insmod 加载。
-  - 同时保留零 `.ko` / 零改内核的 dynamic-manager 兼容回退开关。
+  - 兼容宿主启动页 singleTop/singleTask（自动选择 LAUNCH_MULTIPLE stub）、混淆版 WebUI 主题及禁用硬件加速的宿主。
+  - 附带 libsu RootServerMain 覆盖层（root_assets.apk），支持寄生模式下正常读取超级用户应用列表。
+  - WebUI 底栏单行显示；载荷导入支持 Android 系统自带文件选择器（KsuIO 并发预取直写 / 4 线程 ksu.spawn 分片并行解码合并 / 4 路预取 exec 回退）。
 
 覆盖 KMI（arm64 GKI 5.10–6.18）：
   android12-5.10, android13-5.10, android13-5.15, android14-5.15,

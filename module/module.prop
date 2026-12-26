@@ -2,5 +2,5 @@ id=kernelsu_parasite
 name=KernelSU Parasite
 version=v1.2
 versionCode=3
-author=KernelSU
+author=Gemini Helium
 description=Host uninstalled KernelSU manager inside any chosen app without modifying its APK or KernelSU kernel (5.10-6.18 companion .ko + dynamic-manager fallback + M3E WebUI).

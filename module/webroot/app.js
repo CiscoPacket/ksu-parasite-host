@@ -91,9 +91,6 @@
     if (cmd.includes("tail ")) {
       return Promise.resolve({ errno: 0, stdout: "[preview] kmi=android15-6.6 fallback_dm=1\n", stderr: "" });
     }
-    if (cmd.includes("find /sdcard/Download")) {
-      return Promise.resolve({ errno: 0, stdout: "/sdcard/Download/manager-spoofed.apk\n", stderr: "" });
-    }
     return Promise.resolve({ errno: 0, stdout: "ok\n", stderr: "" });
   }
 
@@ -471,13 +468,74 @@
     }
   }
 
-  function uint8ToBase64(bytes) {
-    let binary = "";
-    const step = 0x8000;
-    for (let i = 0; i < bytes.length; i += step) {
-      binary += String.fromCharCode.apply(null, bytes.subarray(i, i + step));
-    }
-    return btoa(binary);
+  function readBlobBase64(blob) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const res = String(reader.result || "");
+        const comma = res.indexOf(",");
+        resolve(comma >= 0 ? res.slice(comma + 1) : res);
+      };
+      reader.onerror = () => reject(reader.error || new Error("读取文件失败"));
+      reader.readAsDataURL(blob);
+    });
+  }
+
+  function getKsuOutputStream() {
+    if (isPreview || !window.ksu || typeof window.ksu.io !== "function") return null;
+    try {
+      const io = window.ksu.io();
+      if (io && typeof io.FileOutputStream === "function") {
+        const fos = io.FileOutputStream();
+        if (fos && typeof fos.open === "function" && typeof fos.write === "function" && typeof fos.close === "function") {
+          return fos;
+        }
+      }
+    } catch { /* fallback to exec */ }
+    return null;
+  }
+
+  function spawnAsync(cmd) {
+    return new Promise((resolve, reject) => {
+      const cb = `__bks_sp_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+      const errLines = [];
+      let settled = false;
+      const cleanup = () => {
+        setTimeout(() => { delete window[cb]; }, 500);
+      };
+      const finish = (code, errMsg) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (code === 0) resolve();
+        else reject(new Error(errMsg || errLines.join("\n").trim() || `spawn exit=${code}`));
+      };
+      window[cb] = {
+        stdout: { emit() {} },
+        stderr: {
+          emit(ev, data) {
+            if (ev === "data" && data) errLines.push(String(data));
+          },
+        },
+        emit(ev, val) {
+          if (ev === "exit") {
+            finish(Number(val));
+          } else if (ev === "error") {
+            const msg = val && val.message ? String(val.message) : String(val || "");
+            finish(val && typeof val.exitCode === "number" ? val.exitCode : -1, msg);
+          }
+        },
+      };
+      try {
+        window.ksu.spawn(cmd, "", "{}", cb);
+      } catch (e) {
+        finish(-1, e && e.message ? e.message : String(e));
+      }
+    });
+  }
+
+  function hasKsuSpawn() {
+    return !isPreview && typeof window.ksu !== "undefined" && typeof window.ksu.spawn === "function";
   }
 
   function buildFinalizeImportCmd(srcExpr) {
@@ -515,10 +573,16 @@
     pickBtn.disabled = true;
     manualBtn.disabled = true;
     const tmpApk = `${APK_FILE}.tmp`;
-    // Multiple of 3 bytes to avoid intermediate base64 padding; sent via heredoc stdin (no argv limit).
-    const CHUNK_BYTES = 192 * 1024;
+    const partsDir = `${CFG_DIR}/.apk_parts`;
+    // 768 KB is an exact multiple of 3 bytes (1 MB base64, no intermediate '=' padding).
+    const CHUNK_BYTES = 768 * 1024;
+    const WORKERS = 4;
+    const totalChunks = Math.ceil(file.size / CHUNK_BYTES);
     const totalMb = (file.size / (1024 * 1024)).toFixed(1);
     let moved = false;
+    let usedParts = false;
+    let fos = null;
+    let streamId = "";
     try {
       setImportProgress(`准备导入 ${file.name} (${totalMb} MB)…`);
       if (isPreview) {
@@ -527,26 +591,133 @@
         return;
       }
       const prep = await exec(
-        `set -e\nmkdir -p ${shQuote(CFG_DIR)} ${shQuote(NATIVE_DIR)}\nchmod 0700 ${shQuote(CFG_DIR)}\n: > ${shQuote(tmpApk)}\nchmod 0600 ${shQuote(tmpApk)}`
+        `set -e\nmkdir -p ${shQuote(CFG_DIR)} ${shQuote(NATIVE_DIR)}\nchmod 0700 ${shQuote(CFG_DIR)}`
       );
       if (prep.errno !== 0) {
-        throw new Error((prep.stderr || prep.stdout || "无法创建临时文件").trim());
+        throw new Error((prep.stderr || prep.stdout || "无法创建目录").trim());
       }
-      let offset = 0;
-      while (offset < file.size) {
-        const end = Math.min(offset + CHUNK_BYTES, file.size);
-        const buf = await file.slice(offset, end).arrayBuffer();
-        const b64 = uint8ToBase64(new Uint8Array(buf));
-        const wr = await exec(
-          `base64 -d >> ${shQuote(tmpApk)} <<'__BKS_B64__'\n${b64}\n__BKS_B64__`
-        );
-        if (wr.errno !== 0) {
-          throw new Error((wr.stderr || wr.stdout || "写入 APK 分片失败").trim());
+
+      fos = getKsuOutputStream();
+      if (fos) {
+        try {
+          streamId = fos.open(tmpApk, false) || "";
+        } catch {
+          fos = null;
+          streamId = "";
         }
-        offset = end;
-        const pct = Math.min(100, Math.round((offset / file.size) * 100));
-        const curMb = (offset / (1024 * 1024)).toFixed(1);
-        setImportProgress(`正在写入 ${file.name}: ${pct}% (${curMb}/${totalMb} MB)`);
+      }
+
+      const sliceB64 = (idx) => {
+        const start = idx * CHUNK_BYTES;
+        const end = Math.min(start + CHUNK_BYTES, file.size);
+        return readBlobBase64(file.slice(start, end));
+      };
+
+      if (fos && streamId) {
+        // Pipeline 4 concurrent FileReader reads/base64 encodes with in-process SuFileOutputStream writes.
+        const pending = new Map();
+        const fill = (fromIdx) => {
+          for (let j = fromIdx; j < Math.min(totalChunks, fromIdx + WORKERS); j++) {
+            if (!pending.has(j)) pending.set(j, sliceB64(j));
+          }
+        };
+        let written = 0;
+        for (let i = 0; i < totalChunks; i++) {
+          fill(i);
+          const b64 = await pending.get(i);
+          pending.delete(i);
+          fill(i + 1);
+          if (!fos.write(streamId, b64)) {
+            throw new Error("KsuIO 写入失败");
+          }
+          const chunkLen = Math.min(CHUNK_BYTES, file.size - i * CHUNK_BYTES);
+          written += chunkLen;
+          const pct = Math.min(100, Math.round((written / file.size) * 100));
+          const curMb = (written / (1024 * 1024)).toFixed(1);
+          setImportProgress(`并发直写 ${file.name}: ${pct}% (${curMb}/${totalMb} MB)`);
+          await new Promise((r) => setTimeout(r, 0));
+        }
+        if (typeof fos.flush === "function") fos.flush(streamId);
+        fos.close(streamId);
+        streamId = "";
+      } else if (hasKsuSpawn() && totalChunks > 1) {
+        // True multi-threaded root import: N parallel ksu.spawn() workers decode into isolated part files.
+        usedParts = true;
+        const initParts = await exec(
+          `set -e\nrm -rf ${shQuote(partsDir)}\nmkdir -p ${shQuote(partsDir)}\nchmod 0700 ${shQuote(partsDir)}`
+        );
+        if (initParts.errno !== 0) {
+          throw new Error((initParts.stderr || initParts.stdout || "无法创建分片目录").trim());
+        }
+        const workerCount = Math.min(WORKERS, totalChunks);
+        let nextIdx = 0;
+        let bytesDone = 0;
+        let aborted = false;
+        let firstErr = null;
+        const worker = async () => {
+          while (!aborted) {
+            const idx = nextIdx++;
+            if (idx >= totalChunks) break;
+            try {
+              const start = idx * CHUNK_BYTES;
+              const end = Math.min(start + CHUNK_BYTES, file.size);
+              const b64 = await sliceB64(idx);
+              if (aborted) break;
+              const partPath = `${partsDir}/p_${idx}`;
+              await spawnAsync(`base64 -d > ${shQuote(partPath)} <<'__BKS_B64__'\n${b64}\n__BKS_B64__`);
+              bytesDone += end - start;
+              const pct = Math.min(100, Math.round((bytesDone / file.size) * 100));
+              const curMb = (bytesDone / (1024 * 1024)).toFixed(1);
+              setImportProgress(`多线程写入 (${workerCount} 线程) ${file.name}: ${pct}% (${curMb}/${totalMb} MB)`);
+            } catch (err) {
+              if (!firstErr) firstErr = err;
+              aborted = true;
+              break;
+            }
+          }
+        };
+        await Promise.all(Array.from({ length: workerCount }, () => worker()));
+        if (firstErr) throw firstErr;
+
+        setImportProgress(`正在合并分片 (${totalChunks} 片)…`);
+        const partList = Array.from({ length: totalChunks }, (_, i) => shQuote(`${partsDir}/p_${i}`)).join(" ");
+        const mergeRes = await exec(
+          `set -e\ncat ${partList} > ${shQuote(tmpApk)}\nchmod 0600 ${shQuote(tmpApk)}\nrm -rf ${shQuote(partsDir)}`
+        );
+        if (mergeRes.errno !== 0) {
+          throw new Error((mergeRes.stderr || mergeRes.stdout || "合并分片失败").trim());
+        }
+        usedParts = false;
+      } else {
+        // Sequential exec fallback with 4-slot FileReader prefetch pipeline.
+        const initTmp = await exec(`set -e\n: > ${shQuote(tmpApk)}\nchmod 0600 ${shQuote(tmpApk)}`);
+        if (initTmp.errno !== 0) {
+          throw new Error((initTmp.stderr || initTmp.stdout || "无法创建临时文件").trim());
+        }
+        const pending = new Map();
+        const fill = (fromIdx) => {
+          for (let j = fromIdx; j < Math.min(totalChunks, fromIdx + WORKERS); j++) {
+            if (!pending.has(j)) pending.set(j, sliceB64(j));
+          }
+        };
+        let written = 0;
+        for (let i = 0; i < totalChunks; i++) {
+          fill(i);
+          const b64 = await pending.get(i);
+          pending.delete(i);
+          fill(i + 1);
+          const wr = await exec(
+            `base64 -d >> ${shQuote(tmpApk)} <<'__BKS_B64__'\n${b64}\n__BKS_B64__`
+          );
+          if (wr.errno !== 0) {
+            throw new Error((wr.stderr || wr.stdout || "写入 APK 分片失败").trim());
+          }
+          const chunkLen = Math.min(CHUNK_BYTES, file.size - i * CHUNK_BYTES);
+          written += chunkLen;
+          const pct = Math.min(100, Math.round((written / file.size) * 100));
+          const curMb = (written / (1024 * 1024)).toFixed(1);
+          setImportProgress(`正在写入 ${file.name}: ${pct}% (${curMb}/${totalMb} MB)`);
+        }
       }
       setImportProgress(`正在解析清单并提取 native 库…`);
       // Parse manifest and extract libs from tmpApk before overwriting manager.apk.
@@ -574,8 +745,11 @@
       setImportProgress(`导入失败: ${msg}`);
       toast(`导入失败: ${msg}`);
     } finally {
-      if (!isPreview && !moved) {
-        await exec(`rm -f ${shQuote(tmpApk)}`);
+      if (fos && streamId) {
+        try { fos.close(streamId); } catch { /* ignore */ }
+      }
+      if (!isPreview && (!moved || usedParts)) {
+        await exec(`rm -rf ${shQuote(partsDir)} ${moved ? "" : shQuote(tmpApk)}`);
       }
       pickBtn.disabled = false;
       manualBtn.disabled = false;
@@ -607,34 +781,6 @@
     } finally {
       btn.disabled = false;
       pickBtn.disabled = false;
-    }
-  }
-
-  async function scanDownloadApks() {
-    const out = document.getElementById("foundApkList");
-    out.innerHTML = "";
-    const r = await exec("find /sdcard/Download -maxdepth 2 -type f -name '*.apk' 2>/dev/null | head -n 20");
-    const files = (r.stdout || "").split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-    if (files.length === 0) {
-      out.innerHTML = '<div class="small">Download 目录未发现 APK</div>';
-      return;
-    }
-    for (const f of files) {
-      const item = document.createElement("div");
-      item.className = "mini-item";
-      const s = document.createElement("span");
-      s.className = "mono";
-      s.textContent = f;
-      const b = document.createElement("button");
-      b.className = "tonal-btn";
-      b.textContent = "使用";
-      b.onclick = () => {
-        document.getElementById("apkPathInput").value = f;
-        importApk(f);
-      };
-      item.appendChild(s);
-      item.appendChild(b);
-      out.appendChild(item);
     }
   }
 
@@ -758,7 +904,6 @@
       if (f) importApkFile(f);
     };
     document.getElementById("importApkBtn").onclick = () => importApk(document.getElementById("apkPathInput").value);
-    document.getElementById("scanApkBtn").onclick = scanDownloadApks;
     document.getElementById("reloadLogBtn").onclick = loadLogs;
     document.getElementById("clearLogBtn").onclick = async () => {
       await exec(`: > ${shQuote(LOG_FILE)}`);

@@ -163,7 +163,7 @@
 
       <!-- Tab 3: Payload & Logs -->
       <section id="tab-payload" class="tab-panel">
-        <div class="section-label">导入 KernelSU / manager-spoofed APK</div>
+        <div class="section-label">导入 KernelSU APK</div>
         <div class="group-card padded">
           <input id="apkFileInput" type="file" accept="application/vnd.android.package-archive,.apk" hidden />
           <button id="pickApkBtn" class="filled-btn picker-btn" type="button">
@@ -176,17 +176,13 @@
           </button>
           <div id="importProgress" class="progress-text mono" hidden></div>
           <details class="alt-import">
-            <summary>手动输入路径 / 扫描 Download（备用）</summary>
+            <summary>手动输入路径（备用）</summary>
             <div class="alt-import-body">
               <div class="field-label">APK 文件路径</div>
               <div class="input-row">
-                <input id="apkPathInput" class="text-input mono" type="text" placeholder="/sdcard/Download/manager-spoofed.apk" />
+                <input id="apkPathInput" class="text-input mono" type="text" placeholder="/sdcard/KernelSU.apk" />
                 <button id="importApkBtn" class="tonal-btn">导入</button>
               </div>
-              <div class="row-actions">
-                <button id="scanApkBtn" class="tonal-btn">扫描 Download 目录</button>
-              </div>
-              <div id="foundApkList" class="mini-list"></div>
             </div>
           </details>
         </div>

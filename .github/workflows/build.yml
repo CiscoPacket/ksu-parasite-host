@@ -103,5 +103,5 @@ jobs:
       - name: Upload kernelsu-parasite artifact
         uses: actions/upload-artifact@v7
         with:
-          name: kernelsu-parasite
           path: out/kernelsu-parasite-v1.2.zip
+          archive: false
