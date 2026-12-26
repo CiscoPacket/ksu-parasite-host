@@ -13,7 +13,7 @@
 #include <unistd.h>
 #include <vector>
 
-// Matches J:\BakaSU\uapi\supercall.h
+// Matches KernelSU uapi/supercall.h
 static constexpr uint32_t KSU_INSTALL_MAGIC1 = 0xDEADBEEF;
 static constexpr uint32_t KSU_INSTALL_MAGIC2 = 0xCAFEBABE;
 
@@ -24,9 +24,9 @@ static constexpr uint8_t DYNAMIC_MANAGER_OP_SET_SYNCHRONOUS = 3;
 static constexpr uint32_t CERT_MIN_LENGTH = 0x100;  // dynamic_manager.c:61
 static constexpr uint32_t CERT_MAX_LENGTH = 1024;   // apk_sign.c:139
 
-static constexpr const char *kDmOwnedPath = "/data/adb/bakasu_parasite/dm_owned";
-static constexpr const char *kKoUidPath = "/sys/module/bakasu_parasite/parameters/uid";
-static constexpr const char *kKoStatusPath = "/sys/module/bakasu_parasite/parameters/status";
+static constexpr const char *kDmOwnedPath = "/data/adb/kernelsu_parasite/dm_owned";
+static constexpr const char *kKoUidPath = "/sys/module/kernelsu_parasite/parameters/uid";
+static constexpr const char *kKoStatusPath = "/sys/module/kernelsu_parasite/parameters/status";
 
 struct ksu_dynamic_manager_cmd {
     uint8_t operation;
@@ -204,7 +204,7 @@ static bool is_ko_loaded() {
     char line[256];
     bool found = false;
     while (fgets(line, sizeof(line), fp)) {
-        if (strncmp(line, "bakasu_parasite ", 16) == 0) {
+        if (strncmp(line, "kernelsu_parasite ", 18) == 0) {
             found = true;
             break;
         }
@@ -700,7 +700,7 @@ static int cmd_set(const char *uid_str) {
 static int cmd_get() {
     std::string val;
     if (!read_text_file(kKoUidPath, val)) {
-        fprintf(stderr, "bakasu_parasite.ko not loaded\n");
+        fprintf(stderr, "kernelsu_parasite.ko not loaded\n");
         return 3;
     }
     printf("%s\n", val.c_str());

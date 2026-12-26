@@ -1,2 +1,2 @@
-obj-m += bakasu_parasite.o
+obj-m += kernelsu_parasite.o
 ccflags-y += -O2 -Wno-strict-prototypes -Wno-missing-prototypes

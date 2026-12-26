@@ -1,6 +1,6 @@
-id=bakasu_parasite
-name=BakaSU Parasite
+id=kernelsu_parasite
+name=KernelSU Parasite
 version=v1.2
 versionCode=3
-author=BakaSU
-description=Host uninstalled BakaSU manager inside any chosen app without modifying its APK or BakaSU kernel (5.10-6.18 companion .ko + dynamic-manager fallback + M3E WebUI).
+author=KernelSU
+description=Host uninstalled KernelSU manager inside any chosen app without modifying its APK or KernelSU kernel (5.10-6.18 companion .ko + dynamic-manager fallback + M3E WebUI).

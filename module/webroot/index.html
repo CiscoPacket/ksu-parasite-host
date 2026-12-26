@@ -3,14 +3,14 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <title>BakaSU Parasite</title>
+  <title>KernelSU Parasite</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
   <div class="app-shell">
     <header class="top-bar">
       <div class="top-bar-title">
-        <span class="eyebrow">BakaSU Module</span>
+        <span class="eyebrow">KernelSU Module</span>
         <h1 id="pageTitle">寄生状态</h1>
       </div>
       <button id="refreshBtn" class="icon-btn" aria-label="刷新" title="刷新">
@@ -41,7 +41,7 @@
               <span class="status-chip subtle" id="previewChip" hidden>预览模式</span>
             </div>
             <h2 id="heroHeadline">未配置宿主</h2>
-            <p id="heroSub">导入 BakaSU APK 并选择一个普通应用作为宿主。</p>
+            <p id="heroSub">导入 KernelSU APK 并选择一个普通应用作为宿主。</p>
           </div>
         </div>
 
@@ -60,7 +60,7 @@
           <div class="list-row">
             <div class="row-text">
               <div class="row-title">自动加载伴生 `.ko`</div>
-              <div class="row-desc" id="koDesc">开机按 kallsyms_lookup_name 加载 ko/bakasu_parasite.ko（不改 kernelsu）</div>
+              <div class="row-desc" id="koDesc">开机按 kallsyms_lookup_name 加载 ko/kernelsu_parasite.ko（不改 kernelsu）</div>
             </div>
             <label class="m3-switch" aria-label="自动加载伴生内核模块">
               <input type="checkbox" id="autoKoToggle" />
@@ -163,23 +163,38 @@
 
       <!-- Tab 3: Payload & Logs -->
       <section id="tab-payload" class="tab-panel">
-        <div class="section-label">导入 BakaSU / manager-spoofed APK</div>
+        <div class="section-label">导入 KernelSU / manager-spoofed APK</div>
         <div class="group-card padded">
-          <div class="field-label">APK 文件路径</div>
-          <div class="input-row">
-            <input id="apkPathInput" class="text-input mono" type="text" placeholder="/sdcard/Download/manager-spoofed.apk" />
-            <button id="importApkBtn" class="filled-btn">导入</button>
-          </div>
-          <div class="row-actions">
-            <button id="scanApkBtn" class="tonal-btn">扫描 Download 目录</button>
-          </div>
-          <div id="foundApkList" class="mini-list"></div>
+          <input id="apkFileInput" type="file" accept="application/vnd.android.package-archive,.apk" hidden />
+          <button id="pickApkBtn" class="filled-btn picker-btn" type="button">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+              <polyline points="17 8 12 3 7 8"/>
+              <line x1="12" y1="3" x2="12" y2="15"/>
+            </svg>
+            <span>选择 APK 文件</span>
+          </button>
+          <div id="importProgress" class="progress-text mono" hidden></div>
+          <details class="alt-import">
+            <summary>手动输入路径 / 扫描 Download（备用）</summary>
+            <div class="alt-import-body">
+              <div class="field-label">APK 文件路径</div>
+              <div class="input-row">
+                <input id="apkPathInput" class="text-input mono" type="text" placeholder="/sdcard/Download/manager-spoofed.apk" />
+                <button id="importApkBtn" class="tonal-btn">导入</button>
+              </div>
+              <div class="row-actions">
+                <button id="scanApkBtn" class="tonal-btn">扫描 Download 目录</button>
+              </div>
+              <div id="foundApkList" class="mini-list"></div>
+            </div>
+          </details>
         </div>
 
         <div class="section-label">运行日志</div>
         <div class="group-card padded">
           <div class="log-toolbar">
-            <span class="mono small" id="logPathLabel">/data/adb/bakasu_parasite/parasite.log</span>
+            <span class="mono small" id="logPathLabel">/data/adb/kernelsu_parasite/parasite.log</span>
             <div class="btn-group">
               <button id="reloadLogBtn" class="tonal-btn">刷新</button>
               <button id="clearLogBtn" class="tonal-btn">清空</button>

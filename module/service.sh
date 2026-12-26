@@ -1,8 +1,8 @@
 #!/system/bin/sh
 PATH=/data/adb/ksu/bin:$PATH
 MODDIR="${0%/*}"
-KO="$MODDIR/ko/bakasu_parasite.ko"
-CFG_DIR="/data/adb/bakasu_parasite"
+KO="$MODDIR/ko/kernelsu_parasite.ko"
+CFG_DIR="/data/adb/kernelsu_parasite"
 CFG="$CFG_DIR/config.conf"
 CTL="$MODDIR/bin/parasite_ctl"
 LOG="$CFG_DIR/parasite.log"
@@ -38,8 +38,8 @@ load_ko() {
         return 1
     fi
 
-    if lsmod | grep -q '^bakasu_parasite '; then
-        rmmod bakasu_parasite >> "$LOG" 2>&1
+    if lsmod | grep -q '^kernelsu_parasite '; then
+        rmmod kernelsu_parasite >> "$LOG" 2>&1
     fi
 
     if ! insmod "$KO" kallsyms_lookup_name_fn="$addr" >> "$LOG" 2>&1; then
@@ -108,9 +108,9 @@ write_cfg "1" "$host_pkg" "$host_uid" "$auto_load_ko" "$fallback_dm"
 if printf '%s' "$status_json" | grep -q '"supported":true'; then
     [ -f "$DM_OWNED" ] && "$CTL" dm-clear >/dev/null 2>&1
     if "$CTL" set "$host_uid" >> "$LOG" 2>&1; then
-        log_msg "bakasu_parasite.ko mode registered host=$host_pkg uid=$host_uid"
+        log_msg "kernelsu_parasite.ko mode registered host=$host_pkg uid=$host_uid"
     else
-        log_msg "failed to write uid=$host_uid to bakasu_parasite.ko"
+        log_msg "failed to write uid=$host_uid to kernelsu_parasite.ko"
     fi
 elif [ "$fallback_dm" = "1" ]; then
     apk_path="$(pm path "$host_pkg" 2>/dev/null | sed -n 's/^package://p' | grep '/base\.apk$' | head -n 1)"
@@ -127,5 +127,5 @@ elif [ "$fallback_dm" = "1" ]; then
         log_msg "dynamic-manager fallback: failed to locate base.apk for $host_pkg"
     fi
 else
-    log_msg "bakasu_parasite.ko not loaded and fallback_dm=0; host=$host_pkg not authorized"
+    log_msg "kernelsu_parasite.ko not loaded and fallback_dm=0; host=$host_pkg not authorized"
 fi

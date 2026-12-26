@@ -5,10 +5,10 @@ export MODULE_HOT_INSTALL_REQUEST="true"
 export MODULE_HOT_RUN_SCRIPT="service.sh"
 
 if [ "$ARCH" != "arm64" ]; then
-    abort "! BakaSU Parasite only supports arm64-v8a devices."
+    abort "! KernelSU Parasite only supports arm64-v8a devices."
 fi
 
-CFG_DIR="/data/adb/bakasu_parasite"
+CFG_DIR="/data/adb/kernelsu_parasite"
 mkdir -p "$CFG_DIR/native/arm64-v8a"
 chmod 0700 "$CFG_DIR"
 chmod 0755 "$CFG_DIR/native" "$CFG_DIR/native/arm64-v8a"
@@ -46,7 +46,7 @@ kmi_from_uname() {
     fi
 
     _cands=""
-    for _c in $(ls "$MODPATH/ko" 2>/dev/null | sed 's/_arm64_bakasu_parasite\.ko$//' | sort -u); do
+    for _c in $(ls "$MODPATH/ko" 2>/dev/null | sed 's/_arm64_kernelsu_parasite\.ko$//' | sort -u); do
         case "$_c" in
             *-"$_ver"|*-"$_ver"-kg*) _cands="$_cands $_c" ;;
         esac
@@ -62,26 +62,26 @@ if [ -z "$KMI" ] && command -v ksud >/dev/null 2>&1; then
 fi
 
 SRC=""
-if [ -n "$KMI" ] && [ -f "$MODPATH/ko/${KMI}_arm64_bakasu_parasite.ko" ]; then
-    SRC="$MODPATH/ko/${KMI}_arm64_bakasu_parasite.ko"
+if [ -n "$KMI" ] && [ -f "$MODPATH/ko/${KMI}_arm64_kernelsu_parasite.ko" ]; then
+    SRC="$MODPATH/ko/${KMI}_arm64_kernelsu_parasite.ko"
 elif [ "$KMI" = "android17-6.18-kg5" ] || [ "$KMI" = "android17-6.18-kg6" ]; then
-    [ -f "$MODPATH/ko/android17-6.18_arm64_bakasu_parasite.ko" ] && SRC="$MODPATH/ko/android17-6.18_arm64_bakasu_parasite.ko"
+    [ -f "$MODPATH/ko/android17-6.18_arm64_kernelsu_parasite.ko" ] && SRC="$MODPATH/ko/android17-6.18_arm64_kernelsu_parasite.ko"
 fi
 
 if [ -n "$SRC" ]; then
-    cp -f "$SRC" "$MODPATH/ko/bakasu_parasite.ko"
-    for f in "$MODPATH"/ko/*_arm64_bakasu_parasite.ko; do
+    cp -f "$SRC" "$MODPATH/ko/kernelsu_parasite.ko"
+    for f in "$MODPATH"/ko/*_arm64_kernelsu_parasite.ko; do
         [ -e "$f" ] && rm -f "$f"
     done
     ui_print "- Matched LKM: $(uname -r) -> $(basename "$SRC")"
 elif [ -d "$MODPATH/ko" ]; then
     _want_ver="$(uname -r | grep -oE '^[0-9]+\.[0-9]+' | head -n1)"
-    for _f in "$MODPATH"/ko/*-"$_want_ver"*_arm64_bakasu_parasite.ko; do
+    for _f in "$MODPATH"/ko/*-"$_want_ver"*_arm64_kernelsu_parasite.ko; do
         [ -e "$_f" ] || continue
-        cp -f "$_f" "$MODPATH/ko/bakasu_parasite.ko.try"
+        cp -f "$_f" "$MODPATH/ko/kernelsu_parasite.ko.try"
         break
     done
-    ui_print "! No matching bakasu_parasite.ko for $(uname -r) (KMI ${KMI:-unknown})."
+    ui_print "! No matching kernelsu_parasite.ko for $(uname -r) (KMI ${KMI:-unknown})."
     ui_print "! You can still enable zero-kernel dynamic-manager fallback in WebUI."
 else
     ui_print "! No bundled ko/ directory; using dynamic-manager fallback mode unless .ko is installed."
@@ -92,8 +92,8 @@ set_perm "$MODPATH/bin/parasite_ctl" 0 0 0755
 set_perm "$MODPATH/zygisk/arm64-v8a.so" 0 0 0755
 set_perm "$MODPATH/service.sh" 0 0 0755
 set_perm "$MODPATH/uninstall.sh" 0 0 0755
-[ -f "$MODPATH/ko/bakasu_parasite.ko" ] && chmod 0644 "$MODPATH/ko/bakasu_parasite.ko"
+[ -f "$MODPATH/ko/kernelsu_parasite.ko" ] && chmod 0644 "$MODPATH/ko/kernelsu_parasite.ko"
 
-ui_print "- Installed BakaSU Parasite v1.2"
+ui_print "- Installed KernelSU Parasite v1.2"
 ui_print "- Config dir: $CFG_DIR (preserved on upgrade)"
-ui_print "- Open WebUI in BakaSU Manager to import manager.apk and pick a host app."
+ui_print "- Open WebUI in KernelSU Manager to import manager.apk and pick a host app."

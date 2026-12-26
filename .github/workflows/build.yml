@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       bundle_ko:
-        description: "Build and bundle 5.10-6.18 arm64 bakasu_parasite.ko files"
+        description: "Build and bundle 5.10-6.18 arm64 kernelsu_parasite.ko files"
         required: false
         default: true
         type: boolean
@@ -19,7 +19,7 @@ on:
 jobs:
   build-ko:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.bundle_ko }}
-    name: Build bakasu_parasite.ko for ${{ matrix.kmi }}
+    name: Build kernelsu_parasite.ko for ${{ matrix.kmi }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -43,20 +43,20 @@ jobs:
       - name: Add safe directory
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
-      - name: Build bakasu_parasite.ko
+      - name: Build kernelsu_parasite.ko
         run: |
           cd ko
           CC=clang make
-          llvm-strip -d bakasu_parasite.ko
+          llvm-strip -d kernelsu_parasite.ko
           mkdir -p "$GITHUB_WORKSPACE/out/ko"
-          cp bakasu_parasite.ko "$GITHUB_WORKSPACE/out/ko/${{ matrix.kmi }}_arm64_bakasu_parasite.ko"
-          ls -lh "$GITHUB_WORKSPACE/out/ko/${{ matrix.kmi }}_arm64_bakasu_parasite.ko"
+          cp kernelsu_parasite.ko "$GITHUB_WORKSPACE/out/ko/${{ matrix.kmi }}_arm64_kernelsu_parasite.ko"
+          ls -lh "$GITHUB_WORKSPACE/out/ko/${{ matrix.kmi }}_arm64_kernelsu_parasite.ko"
 
       - name: Upload companion ko artifact
         uses: actions/upload-artifact@v7
         with:
           name: ko-${{ matrix.kmi }}-arm64
-          path: out/ko/${{ matrix.kmi }}_arm64_bakasu_parasite.ko
+          path: out/ko/${{ matrix.kmi }}_arm64_kernelsu_parasite.ko
           if-no-files-found: error
 
   build:
@@ -100,8 +100,8 @@ jobs:
       - name: Build module zip
         run: bash build.sh
 
-      - name: Upload bakasu-parasite artifact
+      - name: Upload kernelsu-parasite artifact
         uses: actions/upload-artifact@v7
         with:
-          name: bakasu-parasite
-          path: out/bakasu-parasite-v1.2.zip
+          name: kernelsu-parasite
+          path: out/kernelsu-parasite-v1.2.zip

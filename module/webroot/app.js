@@ -1,14 +1,14 @@
 (function () {
   "use strict";
 
-  const CFG_DIR = "/data/adb/bakasu_parasite";
+  const CFG_DIR = "/data/adb/kernelsu_parasite";
   const CFG_FILE = `${CFG_DIR}/config.conf`;
   const META_FILE = `${CFG_DIR}/manager.conf`;
   const APK_FILE = `${CFG_DIR}/manager.apk`;
   const NATIVE_DIR = `${CFG_DIR}/native/arm64-v8a`;
   const LOG_FILE = `${CFG_DIR}/parasite.log`;
-  const MOD_DIR = "/data/adb/modules/bakasu_parasite";
-  const KO_PATH = `${MOD_DIR}/ko/bakasu_parasite.ko`;
+  const MOD_DIR = "/data/adb/modules/kernelsu_parasite";
+  const KO_PATH = `${MOD_DIR}/ko/kernelsu_parasite.ko`;
   const CTL = `${MOD_DIR}/bin/parasite_ctl`;
   const PKG_RE = /^[a-zA-Z0-9_]+(\.[a-zA-Z0-9_]+)+$/;
 
@@ -57,7 +57,7 @@
         stderr: "",
       });
     }
-    if (cmd.includes("bakasu_parasite.ko")) {
+    if (cmd.includes("kernelsu_parasite.ko")) {
       return Promise.resolve({ errno: 0, stdout: "exists\n", stderr: "" });
     }
     if (cmd.includes("dm-check")) {
@@ -135,7 +135,7 @@
   function switchTab(tab) {
     state.activeTab = tab;
     const titles = { status: "寄生状态", apps: "选择宿主", payload: "载荷与日志" };
-    document.getElementById("pageTitle").textContent = titles[tab] || "BakaSU Parasite";
+    document.getElementById("pageTitle").textContent = titles[tab] || "KernelSU Parasite";
     document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${tab}`));
     document.querySelectorAll(".nav-pill").forEach((b) => {
       const active = b.dataset.tab === tab;
@@ -178,7 +178,7 @@
     const subParts = [];
     if (state.config.enabled && host) subParts.push("寄生已启用");
     else if (host) subParts.push("已选宿主，当前暂停");
-    else subParts.push("导入 BakaSU APK 并选择一个普通应用作为宿主");
+    else subParts.push("导入 KernelSU APK 并选择一个普通应用作为宿主");
     if (state.meta.manager_pkg) subParts.push(`载荷: ${state.meta.manager_pkg}`);
     document.getElementById("heroSub").textContent = subParts.join(" · ");
 
@@ -199,14 +199,14 @@
     document.getElementById("restartHostBtn").disabled = !host;
     document.getElementById("syncUidBtn").disabled = !host || (!k.supported && !state.config.fallback_dm);
 
-    document.getElementById("kmiText").textContent = `${k.kmi || "未知"}${k.ko_loaded ? " · bakasu_parasite.ko 已加载" : " · 未加载"}`;
+    document.getElementById("kmiText").textContent = `${k.kmi || "未知"}${k.ko_loaded ? " · kernelsu_parasite.ko 已加载" : " · 未加载"}`;
     const koStatus = document.getElementById("koStatusText");
     if (k.supported && k.ko_status) {
       koStatus.textContent = `${state.ko.path} (${k.ko_status})`;
     } else if (state.ko.exists) {
       koStatus.textContent = `${state.ko.path} (已就绪，点击右上加载)`;
     } else {
-      koStatus.textContent = k.kmi ? `未找到匹配 ko/bakasu_parasite.ko (KMI: ${k.kmi})` : "未找到 ko/bakasu_parasite.ko";
+      koStatus.textContent = k.kmi ? `未找到匹配 ko/kernelsu_parasite.ko (KMI: ${k.kmi})` : "未找到 ko/kernelsu_parasite.ko";
     }
     document.getElementById("loadKoBtn").disabled = !state.ko.exists;
 
@@ -443,7 +443,7 @@
       btn.onclick = async () => {
         const ok = await confirmDialog(
           "切换寄生宿主",
-          `将 ${app.label} (${app.pkg}, UID ${app.uid}) 设为 BakaSU 宿主？不会修改该应用的 APK。`
+          `将 ${app.label} (${app.pkg}, UID ${app.uid}) 设为 KernelSU 宿主？不会修改该应用的 APK。`
         );
         if (!ok) return;
         if (!(await confirmDynamicManagerIfNeeded(app.pkg))) return;
@@ -459,6 +459,129 @@
     }
   }
 
+  function setImportProgress(msg) {
+    const el = document.getElementById("importProgress");
+    if (!el) return;
+    if (!msg) {
+      el.hidden = true;
+      el.textContent = "";
+    } else {
+      el.hidden = false;
+      el.textContent = msg;
+    }
+  }
+
+  function uint8ToBase64(bytes) {
+    let binary = "";
+    const step = 0x8000;
+    for (let i = 0; i < bytes.length; i += step) {
+      binary += String.fromCharCode.apply(null, bytes.subarray(i, i + step));
+    }
+    return btoa(binary);
+  }
+
+  function buildFinalizeImportCmd(srcExpr) {
+    const tmpApk = `${APK_FILE}.tmp`;
+    return [
+      `set -e`,
+      `SRC=${srcExpr}`,
+      `[ -f "$SRC" ] || { echo "APK不存在" >&2; exit 1; }`,
+      `mkdir -p ${shQuote(CFG_DIR)} ${shQuote(NATIVE_DIR)}`,
+      `chmod 0700 ${shQuote(CFG_DIR)}`,
+      `META=$(unzip -p "$SRC" AndroidManifest.xml | ${shQuote(CTL)} parse-axml)`,
+      `if [ "$SRC" != ${shQuote(tmpApk)} ]; then cp "$SRC" ${shQuote(tmpApk)}; fi`,
+      `chmod 0644 ${shQuote(tmpApk)} && mv ${shQuote(tmpApk)} ${shQuote(APK_FILE)}`,
+      `rm -rf ${shQuote(NATIVE_DIR)}/*`,
+      `unzip -o -j "$SRC" 'lib/arm64-v8a/*.so' -d ${shQuote(NATIVE_DIR)} >/dev/null`,
+      `chmod 0755 ${shQuote(NATIVE_DIR)} ${shQuote(NATIVE_DIR)}/*.so`,
+      `chcon -R u:object_r:apk_data_file:s0 ${shQuote(NATIVE_DIR)} 2>/dev/null || true`,
+      `printf '%s\n' "$META" > ${shQuote(META_FILE + ".tmp")} && chmod 0600 ${shQuote(META_FILE + ".tmp")} && mv ${shQuote(META_FILE + ".tmp")} ${shQuote(META_FILE)}`,
+      `printf '%s\n' "$META"`,
+    ].join("\n");
+  }
+
+  async function importApkFile(file) {
+    if (!file) return;
+    if (!String(file.name || "").toLowerCase().endsWith(".apk")) {
+      toast("请选择 .apk 文件");
+      return;
+    }
+    if (file.size <= 0 || file.size > 200 * 1024 * 1024) {
+      toast("APK 文件大小异常");
+      return;
+    }
+    const pickBtn = document.getElementById("pickApkBtn");
+    const manualBtn = document.getElementById("importApkBtn");
+    pickBtn.disabled = true;
+    manualBtn.disabled = true;
+    const tmpApk = `${APK_FILE}.tmp`;
+    // Multiple of 3 bytes to avoid intermediate base64 padding; sent via heredoc stdin (no argv limit).
+    const CHUNK_BYTES = 192 * 1024;
+    const totalMb = (file.size / (1024 * 1024)).toFixed(1);
+    let moved = false;
+    try {
+      setImportProgress(`准备导入 ${file.name} (${totalMb} MB)…`);
+      if (isPreview) {
+        setImportProgress(`预览模式：已模拟选择 ${file.name} (${totalMb} MB)`);
+        toast("预览模式：已验证系统文件选择器回调");
+        return;
+      }
+      const prep = await exec(
+        `set -e\nmkdir -p ${shQuote(CFG_DIR)} ${shQuote(NATIVE_DIR)}\nchmod 0700 ${shQuote(CFG_DIR)}\n: > ${shQuote(tmpApk)}\nchmod 0600 ${shQuote(tmpApk)}`
+      );
+      if (prep.errno !== 0) {
+        throw new Error((prep.stderr || prep.stdout || "无法创建临时文件").trim());
+      }
+      let offset = 0;
+      while (offset < file.size) {
+        const end = Math.min(offset + CHUNK_BYTES, file.size);
+        const buf = await file.slice(offset, end).arrayBuffer();
+        const b64 = uint8ToBase64(new Uint8Array(buf));
+        const wr = await exec(
+          `base64 -d >> ${shQuote(tmpApk)} <<'__BKS_B64__'\n${b64}\n__BKS_B64__`
+        );
+        if (wr.errno !== 0) {
+          throw new Error((wr.stderr || wr.stdout || "写入 APK 分片失败").trim());
+        }
+        offset = end;
+        const pct = Math.min(100, Math.round((offset / file.size) * 100));
+        const curMb = (offset / (1024 * 1024)).toFixed(1);
+        setImportProgress(`正在写入 ${file.name}: ${pct}% (${curMb}/${totalMb} MB)`);
+      }
+      setImportProgress(`正在解析清单并提取 native 库…`);
+      // Parse manifest and extract libs from tmpApk before overwriting manager.apk.
+      const fin = await exec([
+        `set -e`,
+        `TMP=${shQuote(tmpApk)}`,
+        `META=$(unzip -p "$TMP" AndroidManifest.xml | ${shQuote(CTL)} parse-axml)`,
+        `rm -rf ${shQuote(NATIVE_DIR)}/*`,
+        `unzip -o -j "$TMP" 'lib/arm64-v8a/*.so' -d ${shQuote(NATIVE_DIR)} >/dev/null`,
+        `chmod 0755 ${shQuote(NATIVE_DIR)} ${shQuote(NATIVE_DIR)}/*.so`,
+        `chcon -R u:object_r:apk_data_file:s0 ${shQuote(NATIVE_DIR)} 2>/dev/null || true`,
+        `chmod 0644 "$TMP" && mv "$TMP" ${shQuote(APK_FILE)}`,
+        `printf '%s\n' "$META" > ${shQuote(META_FILE + ".tmp")} && chmod 0600 ${shQuote(META_FILE + ".tmp")} && mv ${shQuote(META_FILE + ".tmp")} ${shQuote(META_FILE)}`,
+        `printf '%s\n' "$META"`,
+      ].join("\n"));
+      if (fin.errno !== 0) {
+        throw new Error((fin.stderr || fin.stdout || "解析或解压 APK 失败").trim());
+      }
+      moved = true;
+      await refreshStatus();
+      setImportProgress(`已导入: ${file.name} (${totalMb} MB)`);
+      toast("APK 与 native 库导入完成");
+    } catch (e) {
+      const msg = (e && e.message) ? e.message : String(e);
+      setImportProgress(`导入失败: ${msg}`);
+      toast(`导入失败: ${msg}`);
+    } finally {
+      if (!isPreview && !moved) {
+        await exec(`rm -f ${shQuote(tmpApk)}`);
+      }
+      pickBtn.disabled = false;
+      manualBtn.disabled = false;
+    }
+  }
+
   async function importApk(apkPath) {
     const p = (apkPath || "").trim();
     if (!p.startsWith("/") || !p.endsWith(".apk")) {
@@ -466,32 +589,24 @@
       return;
     }
     const btn = document.getElementById("importApkBtn");
+    const pickBtn = document.getElementById("pickApkBtn");
     btn.disabled = true;
+    pickBtn.disabled = true;
     try {
-      const cmd = [
-        `set -e`,
-        `SRC=${shQuote(p)}`,
-        `[ -f "$SRC" ] || { echo "APK不存在" >&2; exit 1; }`,
-        `mkdir -p ${shQuote(CFG_DIR)} ${shQuote(NATIVE_DIR)}`,
-        `chmod 0700 ${shQuote(CFG_DIR)}`,
-        `META=$(unzip -p "$SRC" AndroidManifest.xml | ${shQuote(CTL)} parse-axml)`,
-        `cp "$SRC" ${shQuote(APK_FILE + ".tmp")} && chmod 0644 ${shQuote(APK_FILE + ".tmp")} && mv ${shQuote(APK_FILE + ".tmp")} ${shQuote(APK_FILE)}`,
-        `rm -rf ${shQuote(NATIVE_DIR)}/*`,
-        `unzip -o -j "$SRC" 'lib/arm64-v8a/*.so' -d ${shQuote(NATIVE_DIR)} >/dev/null`,
-        `chmod 0755 ${shQuote(NATIVE_DIR)} ${shQuote(NATIVE_DIR)}/*.so`,
-        `chcon -R u:object_r:apk_data_file:s0 ${shQuote(NATIVE_DIR)} 2>/dev/null || true`,
-        `printf '%s\n' "$META" > ${shQuote(META_FILE + ".tmp")} && chmod 0600 ${shQuote(META_FILE + ".tmp")} && mv ${shQuote(META_FILE + ".tmp")} ${shQuote(META_FILE)}`,
-        `printf '%s\n' "$META"`,
-      ].join("\n");
-      const r = await exec(cmd);
+      setImportProgress(`正在导入 ${p}…`);
+      const r = await exec(buildFinalizeImportCmd(shQuote(p)));
       if (r.errno !== 0) {
-        toast(`导入失败: ${(r.stderr || r.stdout || "").trim()}`);
+        const msg = (r.stderr || r.stdout || "").trim();
+        setImportProgress(`导入失败: ${msg}`);
+        toast(`导入失败: ${msg}`);
         return;
       }
       await refreshStatus();
+      setImportProgress(`已导入: ${p}`);
       toast("APK 与 native 库导入完成");
     } finally {
       btn.disabled = false;
+      pickBtn.disabled = false;
     }
   }
 
@@ -593,12 +708,16 @@
         `addr=$(grep " kallsyms_lookup_name$" /proc/kallsyms | awk '{print "0x"$1}' | head -n1)`,
         `echo "$kptr_set" > /proc/sys/kernel/kptr_restrict`,
         `[ -n "$addr" ] && [ "$addr" != "0x0" ] || { echo "kallsyms_lookup_name not found" >&2; exit 1; }`,
-        `lsmod | grep -q '^bakasu_parasite ' && rmmod bakasu_parasite || true`,
+        `lsmod | grep -q '^kernelsu_parasite ' && rmmod kernelsu_parasite || true`,
         `insmod "$KO" kallsyms_lookup_name_fn="$addr" || ksud insmod "$KO" kallsyms_lookup_name_fn="$addr"`,
       ].join("\n");
       const r = await exec(cmd);
       await refreshStatus();
-      toast(r.errno === 0 ? "bakasu_parasite.ko 已加载" : `加载失败: ${(r.stderr || r.stdout || "").trim()}`);
+      if (r.errno === 0 && state.config.enabled && state.config.host_pkg) {
+        await applyAuth(state.config);
+        await refreshStatus();
+      }
+      toast(r.errno === 0 ? "kernelsu_parasite.ko 已加载并同步授权" : `加载失败: ${(r.stderr || r.stdout || "").trim()}`);
     };
     document.getElementById("syncUidBtn").onclick = async () => {
       if (!state.config.host_pkg) return;
@@ -629,6 +748,15 @@
         renderApps();
       };
     });
+    const apkFileInput = document.getElementById("apkFileInput");
+    document.getElementById("pickApkBtn").onclick = () => {
+      apkFileInput.value = "";
+      apkFileInput.click();
+    };
+    apkFileInput.onchange = (e) => {
+      const f = e.target.files && e.target.files[0];
+      if (f) importApkFile(f);
+    };
     document.getElementById("importApkBtn").onclick = () => importApk(document.getElementById("apkPathInput").value);
     document.getElementById("scanApkBtn").onclick = scanDownloadApks;
     document.getElementById("reloadLogBtn").onclick = loadLogs;

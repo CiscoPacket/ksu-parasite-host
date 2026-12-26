@@ -1,4 +1,4 @@
-package io.bakasu.parasite;
+package io.kernelsu.parasite;
 
 import android.content.Context;
 import android.content.ContextWrapper;
@@ -52,6 +52,22 @@ public final class ParasiticContext extends ContextWrapper {
     }
 
     @Override
+    public String getPackageCodePath() {
+        if (mAppInfo != null && mAppInfo.sourceDir != null && !mAppInfo.sourceDir.isEmpty()) {
+            return mAppInfo.sourceDir;
+        }
+        return super.getPackageCodePath();
+    }
+
+    @Override
+    public String getPackageResourcePath() {
+        if (mAppInfo != null && mAppInfo.publicSourceDir != null && !mAppInfo.publicSourceDir.isEmpty()) {
+            return mAppInfo.publicSourceDir;
+        }
+        return super.getPackageResourcePath();
+    }
+
+    @Override
     public synchronized Resources.Theme getTheme() {
         if (mTheme == null) {
             mTheme = mResources.newTheme();
@@ -93,5 +109,12 @@ public final class ParasiticContext extends ContextWrapper {
     public Context createDisplayContext(Display display) {
         Context dispCtx = super.createDisplayContext(display);
         return new ParasiticContext(dispCtx, mResources, mAssets, mClassLoader, mAppInfo);
+    }
+
+    @Override
+    public Context createDeviceProtectedStorageContext() {
+        Context deCtx = super.createDeviceProtectedStorageContext();
+        if (deCtx == null) return null;
+        return new ParasiticContext(deCtx, mResources, mAssets, mClassLoader, mAppInfo);
     }
 }

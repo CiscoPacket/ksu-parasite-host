@@ -4,34 +4,48 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <dirent.h>
 #include <fcntl.h>
 #include <jni.h>
-#include <sched.h>
 #include <string>
-#include <sys/mount.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/types.h>
-#include <sys/uio.h>
+#include <sys/xattr.h>
 #include <unistd.h>
-#include <vector>
 
 #include "zygisk.hpp"
 
-#define LOG_TAG "BakaSUParasite"
+#define LOG_TAG "KernelSUParasite"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 
-static const char *kCfgPath = "/data/adb/bakasu_parasite/config.conf";
-static constexpr const char *kMetaPath = "/data/adb/bakasu_parasite/manager.conf";
-static constexpr const char *kApkPath = "/data/adb/bakasu_parasite/manager.apk";
-static constexpr const char *kDexPath = "/data/adb/modules/bakasu_parasite/loader.dex";
-static constexpr const char *kNativeSrcDir = "/data/adb/bakasu_parasite/native/arm64-v8a";
-static constexpr const char *kLogPath = "/data/adb/bakasu_parasite/parasite.log";
+static const char *kCfgPath = "/data/adb/kernelsu_parasite/config.conf";
+static const char *kMetaPath = "/data/adb/kernelsu_parasite/manager.conf";
+static const char *kApkPath = "/data/adb/kernelsu_parasite/manager.apk";
+static const char *kDexPath = "/data/adb/modules/kernelsu_parasite/loader.dex";
+static const char *kRootAssetsPath = "/data/adb/modules/kernelsu_parasite/root_assets.apk";
+static const char *kNativeSrcDir = "/data/adb/kernelsu_parasite/native/arm64-v8a";
+static const char *kLogPath = "/data/adb/kernelsu_parasite/parasite.log";
+static const char *kApkSelinuxCtx = "u:object_r:apk_data_file:s0";
 
-static constexpr uint8_t kProtoVersion = 1;
+static constexpr uint8_t kProtoVersion = 2;
 static constexpr uint8_t kReplySkip = 0;
 static constexpr uint8_t kReplyMatch = 1;
+static constexpr uint32_t kMaxDexSize = 4u * 1024u * 1024u;
+static constexpr uint32_t kMaxApkSize = 160u * 1024u * 1024u;
+
+static int create_memfd(const char *name) {
+#ifdef __NR_memfd_create
+    return static_cast<int>(syscall(__NR_memfd_create, name, MFD_CLOEXEC));
+#else
+    (void)name;
+    errno = ENOSYS;
+    return -1;
+#endif
+}
 
 static void companion_log(const char *msg) {
     struct stat st = {};
@@ -49,6 +63,7 @@ static bool read_all(int fd, void *buf, size_t len) {
     size_t off = 0;
     while (off < len) {
         ssize_t n = read(fd, p + off, len - off);
+        if (n < 0 && errno == EINTR) continue;
         if (n <= 0) return false;
         off += static_cast<size_t>(n);
     }
@@ -60,6 +75,7 @@ static bool write_all(int fd, const void *buf, size_t len) {
     size_t off = 0;
     while (off < len) {
         ssize_t n = write(fd, p + off, len - off);
+        if (n < 0 && errno == EINTR) continue;
         if (n <= 0) return false;
         off += static_cast<size_t>(n);
     }
@@ -80,44 +96,125 @@ static bool recv_str(int fd, std::string &out) {
     return n == 0 || read_all(fd, out.data(), n);
 }
 
-static bool send_two_fds(int sock, int fd1, int fd2) {
-    uint8_t tag = 0x5A;
-    struct iovec iov = { &tag, sizeof(tag) };
-    char cmsg_buf[CMSG_SPACE(sizeof(int) * 2)] = {};
-    struct msghdr msg = {};
-    msg.msg_iov = &iov;
-    msg.msg_iovlen = 1;
-    msg.msg_control = cmsg_buf;
-    msg.msg_controllen = sizeof(cmsg_buf);
-
-    struct cmsghdr *cmsg = CMSG_FIRSTHDR(&msg);
-    cmsg->cmsg_level = SOL_SOCKET;
-    cmsg->cmsg_type = SCM_RIGHTS;
-    cmsg->cmsg_len = CMSG_LEN(sizeof(int) * 2);
-    int fds[2] = { fd1, fd2 };
-    memcpy(CMSG_DATA(cmsg), fds, sizeof(fds));
-
-    return sendmsg(sock, &msg, 0) == 1;
+static bool send_file_bytes(int sock, int file_fd, uint32_t max_bytes) {
+    struct stat st = {};
+    if (fstat(file_fd, &st) != 0 || st.st_size <= 0 ||
+        static_cast<uint64_t>(st.st_size) > max_bytes) {
+        return false;
+    }
+    uint32_t total = static_cast<uint32_t>(st.st_size);
+    if (!write_all(sock, &total, sizeof(total))) return false;
+    uint8_t buf[65536];
+    uint32_t sent = 0;
+    while (sent < total) {
+        uint32_t want = total - sent;
+        if (want > sizeof(buf)) want = sizeof(buf);
+        ssize_t n = read(file_fd, buf, want);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return false;
+        if (!write_all(sock, buf, static_cast<size_t>(n))) return false;
+        sent += static_cast<uint32_t>(n);
+    }
+    return true;
 }
 
-static bool recv_two_fds(int sock, int &fd1, int &fd2) {
-    uint8_t tag = 0;
-    struct iovec iov = { &tag, sizeof(tag) };
-    char cmsg_buf[CMSG_SPACE(sizeof(int) * 2)] = {};
-    struct msghdr msg = {};
-    msg.msg_iov = &iov;
-    msg.msg_iovlen = 1;
-    msg.msg_control = cmsg_buf;
-    msg.msg_controllen = sizeof(cmsg_buf);
+static bool recv_file_to_memfd(int sock, const char *name, uint32_t max_bytes, int &out_fd, uint32_t &out_size) {
+    uint32_t total = 0;
+    if (!read_all(sock, &total, sizeof(total)) || total == 0 || total > max_bytes) return false;
+    int mfd = create_memfd(name);
+    if (mfd < 0) return false;
+    uint8_t buf[65536];
+    uint32_t got = 0;
+    while (got < total) {
+        uint32_t want = total - got;
+        if (want > sizeof(buf)) want = sizeof(buf);
+        if (!read_all(sock, buf, want)) {
+            close(mfd);
+            return false;
+        }
+        if (!write_all(mfd, buf, want)) {
+            close(mfd);
+            return false;
+        }
+        got += want;
+    }
+    lseek(mfd, 0, SEEK_SET);
+    out_fd = mfd;
+    out_size = total;
+    return true;
+}
 
-    if (recvmsg(sock, &msg, 0) != 1 || tag != 0x5A) return false;
-    struct cmsghdr *cmsg = CMSG_FIRSTHDR(&msg);
-    if (!cmsg || cmsg->cmsg_level != SOL_SOCKET || cmsg->cmsg_type != SCM_RIGHTS) return false;
-    int fds[2] = { -1, -1 };
-    memcpy(fds, CMSG_DATA(cmsg), sizeof(fds));
-    fd1 = fds[0];
-    fd2 = fds[1];
-    return fd1 >= 0 && fd2 >= 0;
+static void copy_file_labeled(const char *src, const char *dst, mode_t mode) {
+    struct stat sst = {}, dst_st = {};
+    if (stat(src, &sst) != 0) return;
+    if (stat(dst, &dst_st) == 0 && dst_st.st_size == sst.st_size &&
+        dst_st.st_mtim.tv_sec >= sst.st_mtim.tv_sec) {
+        chmod(dst, mode);
+        setxattr(dst, "security.selinux", kApkSelinuxCtx, strlen(kApkSelinuxCtx) + 1, 0);
+        return;
+    }
+    int in = open(src, O_RDONLY | O_CLOEXEC);
+    if (in < 0) return;
+    std::string tmp = std::string(dst) + ".tmp";
+    int out = open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, mode);
+    if (out < 0) {
+        close(in);
+        return;
+    }
+    uint8_t buf[65536];
+    ssize_t n;
+    bool ok = true;
+    while ((n = read(in, buf, sizeof(buf))) > 0) {
+        if (!write_all(out, buf, static_cast<size_t>(n))) {
+            ok = false;
+            break;
+        }
+    }
+    close(in);
+    close(out);
+    if (ok) {
+        chmod(tmp.c_str(), mode);
+        setxattr(tmp.c_str(), "security.selinux", kApkSelinuxCtx, strlen(kApkSelinuxCtx) + 1, 0);
+        rename(tmp.c_str(), dst);
+    } else {
+        unlink(tmp.c_str());
+    }
+}
+
+static bool stage_host_assets(const std::string &data_dir, std::string &out_native_dir) {
+    if (data_dir.empty()) return false;
+    std::string cc = data_dir + "/code_cache";
+    std::string dir = cc + "/.bks_n";
+    mkdir(cc.c_str(), 0771);
+    mkdir(dir.c_str(), 0755);
+    chmod(dir.c_str(), 0755);
+    setxattr(dir.c_str(), "security.selinux", kApkSelinuxCtx, strlen(kApkSelinuxCtx) + 1, 0);
+
+    // Stage native .so files (including libksud.so) with apk_data_file label.
+    DIR *dp = opendir(kNativeSrcDir);
+    if (dp) {
+        struct dirent *de;
+        while ((de = readdir(dp)) != nullptr) {
+            const char *name = de->d_name;
+            size_t len = strlen(name);
+            if (len < 4 || strcmp(name + len - 3, ".so") != 0) continue;
+            std::string src = std::string(kNativeSrcDir) + "/" + name;
+            std::string dst = dir + "/" + name;
+            copy_file_labeled(src.c_str(), dst.c_str(), 0755);
+        }
+        closedir(dp);
+    }
+
+    // Stage read-only APK copy for AssetManager fallback if ApkAssets.loadFromFd rejects memfd.
+    std::string apk_dst = dir + "/base.apk";
+    copy_file_labeled(kApkPath, apk_dst.c_str(), 0444);
+
+    // Stage tiny overlay zip providing parasite-aware assets/main.jar for libsu RootService.
+    std::string root_assets_dst = dir + "/root_assets.apk";
+    copy_file_labeled(kRootAssetsPath, root_assets_dst.c_str(), 0444);
+
+    out_native_dir = dir;
+    return true;
 }
 
 static std::string kv_get(const char *path, const char *key) {
@@ -179,13 +276,8 @@ static void companion_handler(int sock) {
         return;
     }
 
-    // Ensure mountpoint dir exists inside host's code_cache directory.
-    if (!data_dir.empty()) {
-        std::string cc = data_dir + "/code_cache";
-        std::string mp = cc + "/.bks_n";
-        mkdir(cc.c_str(), 0771);
-        mkdir(mp.c_str(), 0755);
-    }
+    std::string staged_dir;
+    stage_host_assets(data_dir, staged_dir);
 
     uint8_t r = kReplyMatch;
     if (write_all(sock, &r, 1) &&
@@ -193,9 +285,19 @@ static void companion_handler(int sock) {
         send_str(sock, manager_pkg) &&
         send_str(sock, app_class) &&
         send_str(sock, main_activity) &&
-        send_two_fds(sock, apk_fd, dex_fd)) {
-        std::string msg = "matched host=" + host_pkg + " manager=" + manager_pkg;
+        send_str(sock, staged_dir) &&
+        send_file_bytes(sock, apk_fd, kMaxApkSize) &&
+        send_file_bytes(sock, dex_fd, kMaxDexSize)) {
+        std::string msg = "matched host=" + host_pkg + " manager=" + manager_pkg + " stage=" + staged_dir;
         companion_log(msg.c_str());
+        std::string ack;
+        if (recv_str(sock, ack) && !ack.empty()) {
+            companion_log(("ack: " + ack).c_str());
+        } else {
+            companion_log("ack: none");
+        }
+    } else {
+        companion_log("failed streaming payload to host");
     }
     close(apk_fd);
     close(dex_fd);
@@ -212,14 +314,15 @@ static jmethodID g_try_install_mid = nullptr;
 
 static int g_apk_fd = -1;
 static int g_dex_fd = -1;
+static uint32_t g_apk_size = 0;
+static uint32_t g_dex_size = 0;
 static std::string g_host_pkg;
 static std::string g_manager_pkg;
 static std::string g_app_class;
 static std::string g_main_activity;
 static std::string g_host_data_dir;
-static std::string g_native_mount_dir;
+static std::string g_native_dir;
 
-static void (*orig_setArgV0)(JNIEnv *, jclass, jstring) = nullptr;
 static jboolean (*orig_transactNative)(JNIEnv *, jobject, jint, jobject, jobject, jint) = nullptr;
 
 static void maybe_try_install(JNIEnv *env) {
@@ -235,36 +338,11 @@ static void maybe_try_install(JNIEnv *env) {
     }
 }
 
-static void hook_setArgV0(JNIEnv *env, jclass clazz, jstring text) {
-    if (orig_setArgV0) orig_setArgV0(env, clazz, text);
-    if (g_matched && !g_installed) {
-        g_armed = true;
-        maybe_try_install(env);
-    }
-}
-
 static jboolean hook_transactNative(JNIEnv *env, jobject thiz, jint code, jobject data, jobject reply, jint flags) {
     if (g_armed && !g_installed) {
         maybe_try_install(env);
     }
     return orig_transactNative ? orig_transactNative(env, thiz, code, data, reply, flags) : JNI_FALSE;
-}
-
-static bool ensure_private_mnt_ns() {
-    struct stat self_ns = {}, init_ns = {};
-    if (stat("/proc/self/ns/mnt", &self_ns) == 0 && stat("/proc/1/ns/mnt", &init_ns) == 0) {
-        if (self_ns.st_ino == init_ns.st_ino) {
-            if (unshare(CLONE_NEWNS) != 0) {
-                LOGE("unshare(CLONE_NEWNS) failed: %s", strerror(errno));
-                return false;
-            }
-            if (mount(nullptr, "/", nullptr, MS_REC | MS_SLAVE, nullptr) != 0) {
-                LOGE("mount MS_SLAVE failed: %s", strerror(errno));
-                return false;
-            }
-        }
-    }
-    return true;
 }
 
 static std::string jstr_to_std(JNIEnv *env, jstring s) {
@@ -324,13 +402,19 @@ public:
             return;
         }
 
-        ok = recv_str(sock, g_host_pkg) &&
-             recv_str(sock, g_manager_pkg) &&
-             recv_str(sock, g_app_class) &&
-             recv_str(sock, g_main_activity) &&
-             recv_two_fds(sock, g_apk_fd, g_dex_fd);
-        close(sock);
-        if (!ok) {
+        bool s1 = recv_str(sock, g_host_pkg);
+        bool s2 = s1 && recv_str(sock, g_manager_pkg);
+        bool s3 = s2 && recv_str(sock, g_app_class);
+        bool s4 = s3 && recv_str(sock, g_main_activity);
+        bool s5 = s4 && recv_str(sock, g_native_dir);
+        bool s6 = s5 && recv_file_to_memfd(sock, "bks_apk", kMaxApkSize, g_apk_fd, g_apk_size);
+        bool s7 = s6 && recv_file_to_memfd(sock, "bks_dex", kMaxDexSize, g_dex_fd, g_dex_size);
+        if (!s7) {
+            char ack[160];
+            snprintf(ack, sizeof(ack), "recv_fail s1..7=%d%d%d%d%d%d%d errno=%d",
+                     s1, s2, s3, s4, s5, s6, s7, errno);
+            send_str(sock, ack);
+            close(sock);
             if (g_apk_fd >= 0) close(g_apk_fd);
             if (g_dex_fd >= 0) close(g_dex_fd);
             g_apk_fd = -1;
@@ -342,26 +426,6 @@ public:
         g_host_data_dir = data_dir;
         g_matched = true;
 
-        // Bind-mount native libs read-only inside the host's private mount namespace.
-        if (!g_host_data_dir.empty() && ensure_private_mnt_ns()) {
-            std::string mp = g_host_data_dir + "/code_cache/.bks_n";
-            if (mount(kNativeSrcDir, mp.c_str(), nullptr, MS_BIND | MS_RDONLY, nullptr) == 0) {
-                mount(nullptr, mp.c_str(), nullptr, MS_BIND | MS_REMOUNT | MS_RDONLY, nullptr);
-                g_native_mount_dir = mp;
-                LOGI("bind-mounted native libs to %s", mp.c_str());
-            } else {
-                LOGE("bind-mount native libs failed: %s", strerror(errno));
-            }
-        }
-
-        JNINativeMethod proc_methods[] = {
-            { "setArgV0", "(Ljava/lang/String;)V", reinterpret_cast<void *>(hook_setArgV0) },
-        };
-        api->hookJniNativeMethods(env, "android/os/Process", proc_methods, 1);
-        if (proc_methods[0].fnPtr != reinterpret_cast<void *>(hook_setArgV0)) {
-            *reinterpret_cast<void **>(&orig_setArgV0) = proc_methods[0].fnPtr;
-        }
-
         JNINativeMethod bp_methods[] = {
             { "transactNative", "(ILandroid/os/Parcel;Landroid/os/Parcel;I)Z",
               reinterpret_cast<void *>(hook_transactNative) },
@@ -370,30 +434,31 @@ public:
         if (bp_methods[0].fnPtr != reinterpret_cast<void *>(hook_transactNative)) {
             *reinterpret_cast<void **>(&orig_transactNative) = bp_methods[0].fnPtr;
         }
+
+        char ack[256];
+        snprintf(ack, sizeof(ack), "ok apk=%u dex=%u dir=%s bp=%p",
+                 g_apk_size, g_dex_size, g_native_dir.c_str(),
+                 reinterpret_cast<void *>(orig_transactNative));
+        send_str(sock, ack);
+        close(sock);
     }
 
     void postAppSpecialize(const zygisk::AppSpecializeArgs *) override {
         if (!g_matched || g_dex_fd < 0 || g_apk_fd < 0) return;
 
-        std::vector<uint8_t> dex_bytes;
-        uint8_t chunk[16384];
         lseek(g_dex_fd, 0, SEEK_SET);
-        ssize_t n;
-        while ((n = read(g_dex_fd, chunk, sizeof(chunk))) > 0) {
-            dex_bytes.insert(dex_bytes.end(), chunk, chunk + n);
+        uint8_t *pinned_dex = new uint8_t[g_dex_size];
+        if (!read_all(g_dex_fd, pinned_dex, g_dex_size)) {
+            LOGE("failed to read loader.dex from memfd");
+            delete[] pinned_dex;
+            close(g_dex_fd);
+            g_dex_fd = -1;
+            return;
         }
         close(g_dex_fd);
         g_dex_fd = -1;
 
-        if (dex_bytes.empty()) {
-            LOGE("loader.dex is empty");
-            return;
-        }
-
-        // Keep backing buffer alive for InMemoryDexClassLoader lifetime in this single host process.
-        uint8_t *pinned_dex = new uint8_t[dex_bytes.size()];
-        memcpy(pinned_dex, dex_bytes.data(), dex_bytes.size());
-        jobject dex_buf = env->NewDirectByteBuffer(pinned_dex, static_cast<jlong>(dex_bytes.size()));
+        jobject dex_buf = env->NewDirectByteBuffer(pinned_dex, static_cast<jlong>(g_dex_size));
         jclass cl_cls = env->FindClass("java/lang/ClassLoader");
         jmethodID get_sys_cl = env->GetStaticMethodID(cl_cls, "getSystemClassLoader", "()Ljava/lang/ClassLoader;");
         jobject sys_cl = env->CallStaticObjectMethod(cl_cls, get_sys_cl);
@@ -408,7 +473,7 @@ public:
         }
 
         jmethodID load_cls = env->GetMethodID(cl_cls, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;");
-        jstring loader_name = env->NewStringUTF("io.bakasu.parasite.ParasiticLoader");
+        jstring loader_name = env->NewStringUTF("io.kernelsu.parasite.ParasiticLoader");
         jclass lcls = static_cast<jclass>(env->CallObjectMethod(loader_cl, load_cls, loader_name));
         if (env->ExceptionCheck() || !lcls) {
             LOGE("failed to load ParasiticLoader");
@@ -430,7 +495,7 @@ public:
 
         g_loader_cls = static_cast<jclass>(env->NewGlobalRef(lcls));
 
-        jstring j_native = env->NewStringUTF(g_native_mount_dir.c_str());
+        jstring j_native = env->NewStringUTF(g_native_dir.c_str());
         jstring j_host = env->NewStringUTF(g_host_pkg.c_str());
         jstring j_mpkg = env->NewStringUTF(g_manager_pkg.c_str());
         jstring j_app = env->NewStringUTF(g_app_class.c_str());
@@ -442,11 +507,17 @@ public:
                 static_cast<jint>(g_apk_fd),
                 j_native, j_host, j_mpkg, j_app, j_act, j_data
         );
-        g_apk_fd = -1; // Ownership transferred to Java ParcelFileDescriptor.adoptFd().
+        g_apk_fd = -1;
         if (env->ExceptionCheck()) {
             LOGE("ParasiticLoader.prepare threw exception");
             env->ExceptionClear();
+            return;
         }
+
+        // Arm BinderProxy.transactNative hook immediately so install triggers as soon as
+        // ActivityThread.mInstrumentation becomes non-null.
+        g_armed = true;
+        maybe_try_install(env);
     }
 
 private:

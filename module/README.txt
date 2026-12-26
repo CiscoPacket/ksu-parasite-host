@@ -1,10 +1,10 @@
-BakaSU Parasite v1.2
+KernelSU Parasite v1.2
 ====================
 
 特点：
-  - 零修改 BakaSU 内核 / kernelsu.ko / boot.img。
+  - 零修改 KernelSU 内核 / kernelsu.ko / boot.img。
   - 采用 fgetpriority 同款伴生 `.ko` 热加载方式：
-      ko/<kmi>_arm64_bakasu_parasite.ko -> 安装时按 uname -r 选定为 ko/bakasu_parasite.ko
+      ko/<kmi>_arm64_kernelsu_parasite.ko -> 安装时按 uname -r 选定为 ko/kernelsu_parasite.ko
       service.sh 从 /proc/kallsyms 读取 kallsyms_lookup_name 地址并 insmod 加载。
   - 同时保留零 `.ko` / 零改内核的 dynamic-manager 兼容回退开关。
 
@@ -14,18 +14,19 @@ BakaSU Parasite v1.2
   android17-6.18-kg5, android17-6.18-kg6
 
 授权双模式：
-  1. 伴生 LKM 单 UID 模式（默认推荐）
-     - 通过 /sys/module/bakasu_parasite/parameters/uid (0600, root) 仅注册单个应用 UID (10000-19999)。
-     - 通过 do_track_throne 的 kretprobe + workqueue 在重扫后自动恢复该 UID。
-     - 卸载模块时 rmmod 自动注销，不留内核痕迹。
-  2. dynamic-manager 兼容回退开关（可选）
-     - 若 bakasu_parasite.ko 未加载或目标内核符号缺失，可开启此开关读取宿主 APK v2 签名注册。
+  1. 伴生 LKM 单 UID 模式（默认推荐，双模式符号兼容）
+     - 通过 /sys/module/kernelsu_parasite/parameters/uid (0600, root) 仅注册单个应用 UID (10000-19999)。
+     - multi_sig：优先解析 ksu_register_manager / ksu_unregister_manager_by_signature_index + do_track_throne（兼容 track_throne）。
+     - single_appid：自动回退原版 tiann/KernelSU 的 ksu_set_manager_appid (传入 uid % 100000) + track_throne；启用期间会临时顶掉官方管理器 appid，清零/卸载时写 -1 并调用 track_throne(false) 尝试恢复。
+     - 通过 kretprobe + workqueue 在重扫后自动恢复；卸载模块时 rmmod 自动注销，不留内核痕迹。
+  2. dynamic-manager 兼容回退开关（可选，仅限支持 KSU_IOCTL_DYNAMIC_MANAGER 的分支内核）
+     - 若 kernelsu_parasite.ko 未加载或目标内核符号缺失，可开启此开关读取宿主 APK v2 签名注册。
      - 受内核 apk_sign.c 限制：仅单 v2 签名块、无 v1 MANIFEST.MF、无 v3 等未知块、证书 256-1024 字节。
      - WebUI 会提前执行 dm-check 并警告共用同一签名的其他应用。
 
 紧急恢复：
-  echo 0 > /sys/module/bakasu_parasite/parameters/uid
-  rmmod bakasu_parasite
-  [ -f /data/adb/bakasu_parasite/dm_owned ] && /data/adb/modules/bakasu_parasite/bin/parasite_ctl dm-clear
-  sed -i 's/^enabled=1/enabled=0/' /data/adb/bakasu_parasite/config.conf
+  echo 0 > /sys/module/kernelsu_parasite/parameters/uid
+  rmmod kernelsu_parasite
+  [ -f /data/adb/kernelsu_parasite/dm_owned ] && /data/adb/modules/kernelsu_parasite/bin/parasite_ctl dm-clear
+  sed -i 's/^enabled=1/enabled=0/' /data/adb/kernelsu_parasite/config.conf
   am force-stop <host_pkg>
